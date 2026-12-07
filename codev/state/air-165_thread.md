@@ -31,3 +31,9 @@ self-service password change and (2) a documented operator reset so the next one
 - Reset CLI checked end-to-end against the scratch DB: success (mixed-case email, echo newline),
   unknown email, short password, missing arg, TTY stdin. The hosted tunnel step is NOT exercised:
   no production access was sanctioned for this builder.
+- Real user path checked locally (throwaway DB `st_air165_e2e`, since dropped; server on :8165 with
+  the built viewer): curl signup → wrong current 403 → no CSRF 403 → change 200 → old login 401,
+  new 200, same session still 200; then in Chrome, signed in, opened "Change password" in the
+  badge, changed it, saw "Password changed.", and the server took only the new one.
+- Gotcha hit (not this change): the viewer test lane rebuilds `apps/viewer/dist`, so a server
+  started before it serves a stale `index.html` and a blank page (README already warns). Restart.
