@@ -334,3 +334,104 @@ describe("/review: the gold-set download", () => {
     expect(files).toEqual([]);
   });
 });
+
+describe("/review: changing the password (issue #165)", () => {
+  async function openForm() {
+    renderApp("/review");
+    expect(await screen.findByTestId("review-page")).toBeInTheDocument();
+    await userEvent.click(within(screen.getByTestId("reviewer-badge")).getByRole("button", { name: "Change password" }));
+    return screen.getByTestId("change-password-form");
+  }
+  async function fill(form: HTMLElement, current: string, next: string, confirm = next) {
+    await userEvent.type(within(form).getByLabelText("Current password"), current);
+    await userEvent.type(within(form).getByLabelText("New password"), next);
+    await userEvent.type(within(form).getByLabelText("Confirm new password"), confirm);
+    await userEvent.click(within(form).getByRole("button", { name: "Save new password" }));
+  }
+
+  it("sends the current and new passwords, closes the form and says it changed", async () => {
+    const api = installFakeReviewApi();
+    const bodies: unknown[] = [];
+    api.override((path, method, body) => {
+      if (path === "/api/account/password" && method === "POST") bodies.push(JSON.parse(body ?? "null"));
+      return undefined;
+    });
+    await fill(await openForm(), "old-password", "a-new-passphrase");
+    expect(await screen.findByTestId("password-changed")).toHaveTextContent("Password changed.");
+    expect(bodies).toEqual([{ current: "old-password", next: "a-new-passphrase" }]);
+    expect(screen.queryByTestId("change-password-form")).toBeNull();
+    expect(screen.getByTestId("reviewer-badge")).toHaveTextContent("Signed in as");
+  });
+
+  it("shows a refusal (a wrong current password), keeps the form open and never says it changed", async () => {
+    const api = installFakeReviewApi();
+    api.override((path, method) =>
+      path === "/api/account/password" && method === "POST"
+        ? json({ error: "current password is incorrect" }, 403)
+        : undefined,
+    );
+    await fill(await openForm(), "wrong-password", "a-new-passphrase");
+    expect(await screen.findByTestId("change-password-error")).toHaveTextContent(
+      "Password not changed: current password is incorrect.",
+    );
+    expect(screen.getByTestId("change-password-form")).toBeInTheDocument();
+    expect(screen.queryByTestId("password-changed")).toBeNull();
+  });
+
+  it("refuses mismatched new passwords without asking the server", async () => {
+    const api = installFakeReviewApi();
+    let posts = 0;
+    api.override((path) => {
+      if (path === "/api/account/password") posts += 1;
+      return undefined;
+    });
+    await fill(await openForm(), "old-password", "a-new-passphrase", "a-new-passphrasf");
+    expect(await screen.findByTestId("change-password-error")).toHaveTextContent("the new passwords don’t match");
+    expect(posts).toBe(0);
+  });
+
+  it("refreshes a stale CSRF token and retries once", async () => {
+    const api = installFakeReviewApi();
+    const tokens: string[] = [];
+    let fresh = false;
+    api.override((path, method) => {
+      if (path === "/api/auth/csrf") {
+        fresh = true;
+        return json({ csrfToken: "fresh" });
+      }
+      if (path === "/api/account/password" && method === "POST") {
+        tokens.push(fresh ? "fresh" : "stale");
+        return fresh ? json({ ok: true }) : json({ error: "csrf" }, 403);
+      }
+      return undefined;
+    });
+    const form = await openForm();
+    fresh = false; // the token initReview fetched has gone stale since
+    await fill(form, "old-password", "a-new-passphrase");
+    expect(await screen.findByTestId("password-changed")).toBeInTheDocument();
+    expect(tokens).toEqual(["stale", "fresh"]);
+  });
+
+  it("signs the reviewer out when the session has expired", async () => {
+    const api = installFakeReviewApi();
+    api.override((path, method) =>
+      path === "/api/account/password" && method === "POST" ? json({ error: "unauthorized" }, 401) : undefined,
+    );
+    await fill(await openForm(), "old-password", "a-new-passphrase");
+    expect(await screen.findByTestId("review-auth-form")).toBeInTheDocument();
+    expect(screen.getByTestId("review-service-error")).toHaveTextContent("your session expired");
+  });
+
+  it("Cancel closes the form without asking the server", async () => {
+    const api = installFakeReviewApi();
+    let posts = 0;
+    api.override((path) => {
+      if (path === "/api/account/password") posts += 1;
+      return undefined;
+    });
+    const form = await openForm();
+    await userEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByTestId("change-password-form")).toBeNull();
+    expect(posts).toBe(0);
+  });
+});

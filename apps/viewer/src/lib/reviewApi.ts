@@ -136,6 +136,16 @@ export async function logout(): Promise<void> {
   csrfToken = null;
 }
 
+/**
+ * Change the signed-in reviewer's password (`POST /api/account/password`). A refusal throws with the
+ * API's message: a wrong current password (403), a new one outside the rules (400), a stale CSRF
+ * token (403 `csrf`, `isCsrfError`), or an expired session (401). The password is unchanged then.
+ */
+export async function changePassword(current: string, next: string): Promise<void> {
+  const res = await call("/api/account/password", { method: "POST", body: JSON.stringify({ current, next }) });
+  if (!res.ok) throw new ReviewApiError(res.status, (await readJson(res))?.error ?? "password change failed");
+}
+
 /** The active review sample, strictly parsed (a bad file throws a SampleFormatError). */
 export async function getSample(): Promise<ReviewSample> {
   const res = await call("/api/sample");

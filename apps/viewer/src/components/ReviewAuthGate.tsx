@@ -1,6 +1,13 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { CenteredSpinner } from "./Loading";
-import { initReview, loginReview, logoutReview, signupReview, useReviewStatus } from "../lib/review";
+import {
+  changeReviewPassword,
+  initReview,
+  loginReview,
+  logoutReview,
+  signupReview,
+  useReviewStatus,
+} from "../lib/review";
 import { UNAVAILABLE_MESSAGE } from "../lib/reviewApi";
 
 // Auth gate for the /review pages, ported from multibench (its Spec 92). Labels persist to the review
@@ -42,11 +49,15 @@ function capitalize(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
-/** "Signed in as …" strip + sign-out, for the top of a review page. */
+const inputClass = "rounded border border-default-200 bg-background px-2 py-1.5 text-sm text-default-800";
+
+/** "Signed in as …" strip + change password + sign-out, for the top of a review page. */
 export function ReviewerBadge() {
   const status = useReviewStatus();
   // A refused sign-out leaves the reviewer signed in (the server session is still live); say so.
   const [signOutError, setSignOutError] = useState<string | null>(null);
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [passwordChanged, setPasswordChanged] = useState(false);
   if (!status.reviewer) return null;
   const signOut = () => {
     setSignOutError(null);
@@ -61,16 +72,133 @@ export function ReviewerBadge() {
         <span className="text-default-600">
           Signed in as <strong>{status.reviewer.name || status.reviewer.email}</strong>
         </span>
-        <button type="button" onClick={signOut} className="text-xs text-accent hover:underline">
-          Sign out
-        </button>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setChangingPassword(!changingPassword);
+              setPasswordChanged(false);
+            }}
+            aria-expanded={changingPassword}
+            className="text-xs text-accent hover:underline"
+          >
+            Change password
+          </button>
+          <button type="button" onClick={signOut} className="text-xs text-accent hover:underline">
+            Sign out
+          </button>
+        </div>
       </div>
       {signOutError && (
         <p className="mt-1 text-xs text-danger" role="alert" data-testid="sign-out-error">
           Couldn&rsquo;t sign out ({signOutError}). You&rsquo;re still signed in; try again.
         </p>
       )}
+      {changingPassword && (
+        <ChangePasswordForm
+          onCancel={() => setChangingPassword(false)}
+          onChanged={() => {
+            setChangingPassword(false);
+            setPasswordChanged(true);
+          }}
+        />
+      )}
+      {passwordChanged && (
+        <p className="mt-1 text-xs text-success-700" role="status" data-testid="password-changed">
+          Password changed. Use the new one next time you sign in.
+        </p>
+      )}
     </div>
+  );
+}
+
+/**
+ * Change the signed-in reviewer's password (issue #165): the current one, then the new one twice, so a
+ * typo can't lock the reviewer out. A refusal is shown and the password is unchanged.
+ */
+function ChangePasswordForm({ onCancel, onChanged }: { onCancel: () => void; onChanged: () => void }) {
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (next !== confirm) {
+      setError("the new passwords don’t match");
+      return;
+    }
+    setBusy(true);
+    try {
+      await changeReviewPassword(current, next);
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "password change failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const label = "flex flex-col gap-1 text-xs font-medium text-default-500";
+  return (
+    <form onSubmit={submit} className="mt-2 flex flex-col gap-2 sm:max-w-sm" data-testid="change-password-form">
+      <label className={label}>
+        Current password
+        <input
+          className={inputClass}
+          type="password"
+          autoComplete="current-password"
+          value={current}
+          onChange={(e) => setCurrent(e.target.value)}
+          required
+        />
+      </label>
+      <label className={label}>
+        New password
+        <input
+          className={inputClass}
+          type="password"
+          autoComplete="new-password"
+          value={next}
+          onChange={(e) => setNext(e.target.value)}
+          required
+          minLength={8}
+          maxLength={1024}
+        />
+      </label>
+      <label className={label}>
+        Confirm new password
+        <input
+          className={inputClass}
+          type="password"
+          autoComplete="new-password"
+          value={confirm}
+          onChange={(e) => setConfirm(e.target.value)}
+          required
+          minLength={8}
+          maxLength={1024}
+        />
+      </label>
+      {error && (
+        <p className="text-xs text-danger" role="alert" data-testid="change-password-error">
+          Password not changed: {error}.
+        </p>
+      )}
+      <div className="flex items-center gap-3">
+        <button
+          type="submit"
+          disabled={busy}
+          className="rounded bg-accent px-3 py-1.5 text-sm font-medium text-accent-foreground disabled:opacity-60"
+        >
+          {busy ? "…" : "Save new password"}
+        </button>
+        <button type="button" onClick={onCancel} className="text-xs text-accent hover:underline">
+          Cancel
+        </button>
+      </div>
+    </form>
   );
 }
 
@@ -135,8 +263,6 @@ function ReviewAuthForm({ initError }: { initError?: string | null }) {
     }
   }
 
-  const input = "rounded border border-default-200 bg-background px-2 py-1.5 text-sm text-default-800";
-
   return (
     <form
       onSubmit={submit}
@@ -159,12 +285,12 @@ function ReviewAuthForm({ initError }: { initError?: string | null }) {
         <>
           <label className="flex flex-col gap-1 text-xs font-medium text-default-500">
             Name
-            <input className={input} value={name} onChange={(e) => setName(e.target.value)} required />
+            <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} required />
           </label>
           <label className="flex flex-col gap-1 text-xs font-medium text-default-500">
             Background (the texts you know, and how)
             <input
-              className={input}
+              className={inputClass}
               value={background}
               onChange={(e) => setBackground(e.target.value)}
               placeholder="e.g. reads Qur'anic Arabic; hafiz"
@@ -172,19 +298,19 @@ function ReviewAuthForm({ initError }: { initError?: string | null }) {
           </label>
           <label className="flex flex-col gap-1 text-xs font-medium text-default-500">
             Invite code
-            <input className={input} value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} required />
+            <input className={inputClass} value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} required />
           </label>
         </>
       )}
 
       <label className="flex flex-col gap-1 text-xs font-medium text-default-500">
         Email
-        <input className={input} type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+        <input className={inputClass} type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
       </label>
       <label className="flex flex-col gap-1 text-xs font-medium text-default-500">
         Password
         <input
-          className={input}
+          className={inputClass}
           type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
