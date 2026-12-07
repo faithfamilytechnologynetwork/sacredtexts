@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import type { Hono } from 'hono';
 import { eq } from 'drizzle-orm';
@@ -429,5 +430,12 @@ describe('password change (POST /api/account/password, issue #165)', () => {
     const loser = a.status === 200 ? 'second-new-pass' : 'first-new-pass';
     expect((await login(app, winner)).status).toBe(200);
     expect((await login(app, loser)).status).toBe(401);
+  });
+
+  // Since PGlite can't witness the lock (above), pin it in the source: removing it fails here rather
+  // than silently letting the last of two racing changes win on Postgres.
+  it('locks the reviewer row (SELECT … FOR UPDATE) before checking the current password', () => {
+    const source = readFileSync(new URL('./account.ts', import.meta.url), 'utf8');
+    expect(source).toMatch(/\.from\(reviewers\)\s*\.where\(eq\(reviewers\.id, reviewerId\)\)\s*\.for\('update'\)/);
   });
 });

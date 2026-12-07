@@ -37,3 +37,8 @@ self-service password change and (2) a documented operator reset so the next one
   badge, changed it, saw "Password changed.", and the server took only the new one.
 - Gotcha hit (not this change): the viewer test lane rebuilds `apps/viewer/dist`, so a server
   started before it serves a stale `index.html` and a blank page (README already warns). Restart.
+- CMAP on PR #166: codex=COMMENT, claude=COMMENT, no defects. Folded: a source-text pin for
+  `.for('update')` (claude's point: PGlite passes without the lock, so a removal would go
+  unnoticed; the pin was checked to fail without it), and `maxLength={1024}` on the new-password
+  inputs. Declined: hoisting `hashPassword(next)` out of the transaction (it would hash before
+  `current` is verified; the lock hold is noise at ten reviewers).

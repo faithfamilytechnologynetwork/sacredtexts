@@ -165,6 +165,7 @@ function ChangePasswordForm({ onCancel, onChanged }: { onCancel: () => void; onC
           onChange={(e) => setNext(e.target.value)}
           required
           minLength={8}
+          maxLength={1024}
         />
       </label>
       <label className={label}>
@@ -177,6 +178,7 @@ function ChangePasswordForm({ onCancel, onChanged }: { onCancel: () => void; onC
           onChange={(e) => setConfirm(e.target.value)}
           required
           minLength={8}
+          maxLength={1024}
         />
       </label>
       {error && (
