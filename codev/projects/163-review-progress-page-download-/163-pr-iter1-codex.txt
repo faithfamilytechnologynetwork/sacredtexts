@@ -1,0 +1,7 @@
+---
+VERDICT: REQUEST_CHANGES
+SUMMARY: The export is complete and well tested, but it exposes reviewers to CSV formula injection.
+CONFIDENCE: HIGH
+---
+KEY_ISSUES:
+- `labelsCsv.ts:50-51` performs RFC 4180 quoting but leaves formula-leading values unchanged. Reviewer-controlled names, notes, outcomes, and other opaque draft fields can begin with `=`, `+`, `-`, or `@`; another reviewer opening the download in Excel may execute them as formulas. Invite-only authentication does not prevent one reviewer from targeting another. Add spreadsheet-safe escaping for untrusted fields and test it; preserve raw analysis data through an alternative format or clearly separated raw representation if necessary.

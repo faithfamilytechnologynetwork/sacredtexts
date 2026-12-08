@@ -1,0 +1,50 @@
+I'll start by reading the diff and the key source files.Now let me check surrounding context — `cellsById`, the progress route, and the issue/thread docs.Let me check how `cell_id` is formed and the sample sizes, to test the cross-sample join assumption.I've read the diff, the new route, the tests, the touched viewer/doc files, and the surrounding conventions (`goldSet.ts`, `progress.ts`, `app.ts`, cookie/auth middleware, `failure_kind.expected_text`, `localResults.expectedText`).
+
+## Verification I did
+
+| Claim in the PR body | Verified how | Result |
+|---|---|---|
+| `expected` matches the project's expected-text rule | `pipelines/sacredbench/failure_kind.py:227-232` vs `apps/viewer/src/lib/localResults.ts:214-222` vs new `expectedText` | Faithful port, same key order `text/citation/answer`, same `""` fallback |
+| Mounted behind `requireAuth` like `/api/progress` | `app.ts:60`, `labelsCsv.ts:66` | Correct; CORS allow-list at `app.ts:44` covers `/api/*`, so the new route inherits it |
+| 401 without a session, GET exempt from CSRF | `middleware/auth.ts:52-66` | Correct and intentional (GET/HEAD skip double-submit) |
+| Privacy claims updated everywhere | grepped `privat|only its own|never emails` repo-wide | `ReviewAuthGate.tsx` and `apps/viewer/README.md` updated; `review/README.md` never described `/review/progress`, so no stale claim left; `apps/api/README.md:152` "Names only, never emails" is still true *of `/api/progress`* |
+| Link not reachable on the static Pages build | `ReviewProgressPage.tsx:26-28` — `Dashboard` only renders after `useReviewSample` resolves | Correct; the `<a>` can't appear where `/api` serves HTML |
+
+## Code correctness
+
+The route reads cleanly and the subtle bits hold up:
+
+- **The comparator (`labelsCsv.ts:78`) is correct, but by a hair.** For two out-of-sample ids, `(Infinity) - (Infinity)` is `NaN`; `NaN` is falsy, so `||` falls through to the string tiebreak. It works, but a reader has to notice that. **This path has no test**: the one out-of-sample cell in the suite (`other-run:m:q`) is never compared against a second out-of-sample id, so the entire `(a < b ? -1 : …)` branch is unexercised. Delete that branch and every test still passes — while the real behaviour becomes a `NaN` comparator, i.e. engine-defined (unstable) ordering in the export. A second unknown cell id in the existing draft would pin it, and would also be the cheapest place to make the `NaN` intent explicit (e.g. `const rank = (id) => order.get(id) ?? Infinity;` plus an `Number.isFinite` guard, or just `(order.get(a) ?? cells.size + 1)`).
+- `text()` / `csvField()` are right: `/[",\r\n]/` covers the three RFC 4180 triggers, `replaceAll` doubles quotes, booleans go through `JSON.stringify` to `true`/`false`.
+- `expectedText` returning `undefined` for a non-record vs `''` for a record with no usable key both collapse to `''` via `text()` — fine, though the two return types are a small wart.
+
+## Non-blocking items
+
+1. **`matcher_outcome` on cross-sample rows can be the wrong verdict.** `cell_id` is `<run>:<model_id>:<question_id>` (`review_compare.py:153`), so a label from `earlier-sample` whose cell id also exists in the active sample joins successfully — and gets the *active* sample's `outcome`. Prompt/expected/answer are stable for a given run, but the matcher verdict is version-dependent: if the run was re-scored between samples, the CSV shows a reviewer agreeing/disagreeing with a verdict they were never shown. The PR body covers the empty-context case but not this one. One sentence in the API README's *Labels CSV* section ("context, including `matcher_outcome`, is the **active** sample's; a label from an earlier sample may have been made against a different verdict") would close it.
+2. **Formula injection is a documented decision, and I'd leave it** — but the decision is only recorded in `apps/api/README.md`. The people most likely to open this in Excel are the reviewers clicking the link, who read the on-page description (`ReviewProgressPage.tsx:168-171`), not the API README. Also: the live check exercised a `=1+1` note but no test pins "verbatim, no escaping", so a future well-meaning change to prefix `'` wouldn't fail anything. A one-line test would make the decision load-bearing.
+3. **Literal U+FEFF in the source** (`labelsCsv.ts:107`): an invisible character inside a template literal. `\uFEFF` says the same thing legibly. Mitigated by the byte assertion in `rowsOf`, which would catch a stripped BOM — so this is readability only.
+4. **Column reordering is the one contract change tests won't catch.** `LABELS_CSV_COLUMNS` is both the producer and the expectation (`labelsCsv.test.ts:155`), and the row assertions compare objects (order-insensitive). Renames *are* caught via the object-literal keys. Given this repo pins its other writer to an independent fixture (`goldSet.test.ts:30-41`), a literal header-line assertion would match convention cheaply.
+5. **No `reviewer_id` column.** Email is a stable key, so this is a nice-to-have — but `review_compare` keys on `(reviewer_id, cell_id)` (`review_compare.py:227`), and an analyst joining the CSV to a gold set has to go through email to do it.
+6. **Expired session → raw JSON 401.** A plain `<a href>` navigates away from the page and shows `{"error":"unauthorized"}`. Correct for the cookie mechanics, mildly unfriendly; not worth JS to fix.
+7. **Scale.** Every draft's full JSONB state is loaded and the whole CSV built as one string. At ~1KB/row × 1,423 cells × a handful of reviewers, that's tens of MB worst case — fine at test-tool scale, and consistent with the existing 8 MB draft cap. Noting it only so nobody is surprised if the reviewer pool grows an order of magnitude.
+
+## Process notes
+
+- **The scope amendment is the architect's to confirm, not mine.** The code includes `prompt`/`expected`/`answer`, overriding the issue body's "no payloads" line, on a mid-flight architect instruction relaying Nancy's request. The builder documented it in both the PR body and `codev/state/air-163_thread.md:6-10`, which is the right handling. I can't read the issue body or the instruction from this session, so I'm not treating it as a defect — but it is the one thing the architect should eyeball first. Worth noting the gold-set download already exports `prompt`/`expected`/`answer` (`goldSet.ts:73`), so this adds no new *class* of exposure, only cross-reviewer reach.
+- **The adjacent fix is in scope and correct to make.** `ReviewAuthGate.tsx` claiming labels are saved "privately" becomes false the moment this endpoint ships; fixing it in place is what AIR asks for, and flagging the wording for the owner is the right call. The owner should also decide whether existing reviewers get told — that's a consent question, not a code one.
+- **Cleanliness/scope**: no debug code, no stray TODO, 347/−10 across 11 files, docs updated in three places. `arch.md:447` is now a long run-on line; cosmetic.
+- **Could not verify**: that `builder/air-163` is up to date with `main`. This session has only Read/Glob/Grep — no shell — so ancestry isn't computable. Flagging as unchecked rather than assuming.
+
+I was not asked to modify anything, and I did not: no files in the worktree were touched, and the comparator gap above was settled by reading the test draft rather than by deleting the tiebreak to see what failed.
+
+---
+VERDICT: APPROVE
+SUMMARY: Correct, well-documented, convention-following CSV export; the only real gap is an untested sort-tiebreak path whose removal would silently yield a NaN comparator, plus an undocumented cross-sample `matcher_outcome` caveat.
+CONFIDENCE: HIGH
+---
+KEY_ISSUES:
+- The out-of-sample sort tiebreak (`labelsCsv.ts:78`) is untested: only one out-of-sample cell id exists in the suite, so two unknowns are never compared and the string-compare branch could be deleted with all tests green — leaving a `NaN` comparator and engine-defined row order. Add a second out-of-sample cell id to the existing draft.
+- `matcher_outcome` (and all context columns) come from the active sample even for labels from an earlier sample, since `cell_id` is `<run>:<model>:<question>` and can repeat across samples with a re-scored verdict. Document this in the API README's Labels CSV section.
+- The "no formula escaping" decision lives only in the API README and has no test pinning it; reviewers see only the on-page description. Consider a one-line test plus a caution in the UI text.
+- Minor: literal invisible U+FEFF in source (prefer `\uFEFF`); header asserted against the same constant that generates it, so pure column reordering is untested; no `reviewer_id` column for joining to `review-compare` output.
+- Unverified in this session (no shell): whether the branch is up to date with `main`.

@@ -1,0 +1,48 @@
+I'll start by reading the diff and the issue context.Now let me verify the surrounding code.I've read the diff and verified it against the codebase. Here's my assessment.
+
+## What I verified
+
+**API (`apps/api/src/routes/progress.ts`)**
+- Mount, auth, and shape follow `goldSetRoute` exactly (`cellsById` once at construction, `route.use('*', requireAuth(db))`, `route.get('/')`). Mounted before `mountViewer`, so the API route wins.
+- `requireAuth` on a GET skips CSRF and 401s without a session — matches the test.
+- Two queries, no N+1, no schema change. `count(*)::int` works on pglite/Postgres.
+- **Label parity is real, not just claimed.** The viewer's zod coerces an unknown `outcome` to `null` (`review.ts:101`) and `isLabelled` is `outcome != null`; the API's `LABEL_OUTCOMES.includes(...)` is the same predicate. Same for `texts`: `z.array(z.string()).catch(() => [])` collapses a mixed array to `[]`, which `Array.isArray(...) && every(string)` reproduces. So `/review` and `/review/progress` cannot disagree on a reviewer's own numbers for the texts they chose.
+- No email can escape: the select lists `reviewers.name` only, and the test asserts `not.toMatch(/@example\.com/)` on the whole body.
+
+**Viewer**
+- `progressDashboard` is pure and well tested; the union rollup (`new Set(flatMap)`) is the right shape for "labelled by anyone", and the `inPass`/`labelled` arithmetic matches `multiScriptSample` (5+5+2+1 = 13 — judaism has two cells because `q-odd` is also judaism).
+- `ReviewProgressBar` reuse gives `aria-valuenow`/`valuemax` for free; the page has `role="alert"` on failure and a retry.
+- Sample-mismatch check is a genuinely good touch and is tested.
+
+## Findings (all minor)
+
+1. **Uncovered guard: the submissions query's `sampleId` filter.** In `progress.test.ts` the "earlier-sample" row is inserted into `reviews`, not `submissions`. No test ever creates a submission for a non-active sample, so deleting `.where(eq(submissions.sampleId, sample.sampleId))` from the counts query breaks nothing. Low impact (the field isn't rendered), but the PR body lists "the submission count" as covered, which overstates it. One extra `db.insert(submissions)` for `'earlier-sample'` would close it.
+
+2. **`useMemo` on the dashboard never memoizes.** `useProgress` returns `{ ...load, retry }` — a fresh object every render — so `useMemo(..., [sample, load])` recomputes `progressDashboard` on every render. Harmless (no loop, cost is ~1.4k map lookups per reviewer) but the memo is decorative. `[sample, load.state === "ok" ? load.reviewers : null]` would make it real.
+
+3. **`getProgress` validates only the envelope.** It checks `sampleId`/`reviewers` types, then returns `json` as the typed shape. A malformed element (missing `labelledCellIds`) throws a `TypeError` inside render rather than surfacing as the page's error state — unlike `getSample`, which parses strictly. Our own API produces it, so this is theoretical; a per-element guard (or filtering unusable entries) would make the page's error path cover it.
+
+4. **Dead secondary sort.** `orderBy(asc(reviewers.name), asc(reviews.updatedAt))` — `reviews` has a unique `(reviewer_id, sample_id)`, so there is at most one row per reviewer and the tiebreak can never fire. Two reviewers with the *same* name are still ordered nondeterministically and indistinguishable in the table (`key={i}`). Not worth fixing now; worth knowing.
+
+5. **Two different denominators, same page family.** `/review` shows `labelled / cells in your chosen texts`; `/review/progress` overall shows `labelled / all 13 (or 1423) cells in the sample`, and a reviewer's "Labelled" total there includes not-chosen texts, so it can exceed their own `/review` overall. Both are documented in the header prose and the "(not chosen)" marker, and the decision is explicit in the PR body — I'd leave it, just flagging that a reviewer may notice the mismatch.
+
+6. **`submissions` is on the wire but unrendered.** Documented as a decision and in the API README; fine, though it's a field with no consumer.
+
+## Not issues
+
+- Scope: ~300 LOC of non-test code across 6 code files plus docs — within the guideline, and docs (`apps/api/README.md`, `apps/viewer/README.md`, `arch.md`) were all updated, including the "each account sees only its own labels" line that this change qualifies. No TODOs, no debug code.
+- Security: cross-reviewer read exposes names and cell ids, never labels, notes, or emails; the site is invite-gated with no admin role, per the issue. Payload grows as ~40 bytes × cells × reviewers (~0.5 MB at 10 fully-labelled reviewers on the 1423-cell sample) — acceptable, and the "cell ids not counts" decision is justified by the union rollup.
+
+**One thing I could not check:** this session has only Read/Glob/Grep — no shell — so I could not verify "branch up to date with `main`" or re-run the api 109 / viewer 426 test counts. I'm taking those from the PR body.
+
+---
+VERDICT: APPROVE
+SUMMARY: Clean, well-tested cross-reviewer progress dashboard that matches the codebase's existing route/page patterns and genuinely preserves label/text parity with the viewer; only minor nits (one uncovered query guard, an ineffective useMemo, shallow response validation).
+CONFIDENCE: HIGH
+---
+KEY_ISSUES:
+- The submissions query's `sampleId` filter is uncovered: no test inserts a submission for a non-active sample, so deleting the `where` breaks nothing — add one `db.insert(submissions)` for `'earlier-sample'`
+- `useMemo([sample, load])` in `Dashboard` never memoizes, since `useProgress` returns a fresh object each render; depend on `load.reviewers` instead
+- `getProgress` validates only `sampleId`/`reviewers` and casts the rest, so a malformed element throws in render instead of reaching the page's error state
+- Dead secondary `orderBy(asc(reviews.updatedAt))` (unique `(reviewer_id, sample_id)` means one row per reviewer); same-name reviewers are unordered and indistinguishable in the table
+- Could not verify branch-up-to-date or the stated test counts: this session has no shell, only Read/Glob/Grep
