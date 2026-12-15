@@ -1,5 +1,24 @@
 # air-165 — review tool password change + operator reset (Issue #165, AIR strict)
 
+## RESUME HERE (saved 2026-12-15, before the macOS-update restart)
+- **State: parked at the `pr` gate. Nothing to do until the architect relays the human's approval.**
+  PR #166 (https://github.com/faithfamilytechnologynetwork/sacredtexts/pull/166) is OPEN. The
+  branch `builder/air-165` was pushed and in sync at `de458bcd` (porch's gate-requested commit,
+  on top of the feature commits `a2e90bba` / `2418c816` / `e2d0beff`); this RESUME commit sits on
+  top. CI was green on `e2d0beff` (api, viewer, pipelines). CMAP: codex=COMMENT, claude=COMMENT,
+  folded. The worktree has no uncommitted work; only the untracked `.builder-*` launcher files.
+- **On approval** (from the architect, relaying a human — never on my own reading):
+  1. `porch approve 165 pr --a-human-explicitly-approved-this`
+  2. `porch next 165` and follow its merge task (`gh pr merge 166 --merge`); then
+     `porch done 165 --merged 166`, and `afx send architect "Project 165 complete. PR merged. Ready for cleanup."`
+- **Main drift:** `origin/main` is 3 commits ahead (codev v4.0.0 update, the load rule, the
+  161/163 consult outputs), all outside `apps/`. `git merge-tree` says it merges cleanly, so no
+  rebase is needed for the merge.
+- **Standing rule (owner, 2026-12-10):** hold heavy work (suites, builds, `porch done` with
+  checks) while the 1-min load (`uptime`) is above 30. The merge itself is light.
+- Do not run the hosted reset against production: that is an operator's step, named as not
+  exercised in the PR.
+
 ## Goal
 A reviewer (Daniel) forgot his passphrase. The API had signup/login/logout/delete only, so the
 2026-12-07 fix was a hand-made argon2id UPDATE on the production DB. Add (1) a signed-in
