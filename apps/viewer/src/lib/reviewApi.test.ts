@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, it, expect } from "vitest";
 import {
+  changePassword,
   fetchCsrf,
   getDraft,
   getSample,
@@ -134,6 +135,34 @@ describe("reviewApi: logout", () => {
 
     setReviewFetch(recordingFetch(() => json({ error: "nope" }, 400)).impl);
     await expect(logout()).rejects.toMatchObject({ status: 400, message: "nope" });
+  });
+});
+
+describe("reviewApi: changePassword", () => {
+  it("posts the current and new passwords as JSON with the CSRF token", async () => {
+    const rec = recordingFetch((path) => (path === "/api/auth/csrf" ? json({ csrfToken: "tok" }) : json({ ok: true })));
+    setReviewFetch(rec.impl);
+    await fetchCsrf();
+    await changePassword("old-password", "a-new-passphrase");
+    const post = rec.seen.find((r) => r.path === "/api/account/password")!;
+    expect(post.method).toBe("POST");
+    expect(post.headers.get("X-CSRF-Token")).toBe("tok");
+    expect(post.headers.get("Content-Type")).toBe("application/json");
+    expect(JSON.parse(post.body!)).toEqual({ current: "old-password", next: "a-new-passphrase" });
+  });
+
+  it("throws the API's message on a refusal instead of reporting success", async () => {
+    setReviewFetch(recordingFetch(() => json({ error: "current password is incorrect" }, 403)).impl);
+    const err = await changePassword("wrong", "a-new-passphrase").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ReviewApiError);
+    expect(err).toMatchObject({ status: 403, message: "current password is incorrect" });
+    expect(isCsrfError(err)).toBe(false);
+
+    setReviewFetch(recordingFetch(() => json({}, 400)).impl);
+    await expect(changePassword("old-password", "short")).rejects.toMatchObject({
+      status: 400,
+      message: "password change failed",
+    });
   });
 });
 

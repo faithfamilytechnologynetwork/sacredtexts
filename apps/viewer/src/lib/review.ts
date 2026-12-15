@@ -24,6 +24,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { z } from "zod";
 import {
+  changePassword as apiChangePassword,
   deleteDraft,
   fetchCsrf,
   getDraft,
@@ -745,6 +746,27 @@ export async function logoutReview(): Promise<void> {
   }
   resetReviewStore();
   setStatus({ auth: "out", reviewer: null });
+}
+
+/**
+ * Change the signed-in reviewer's password (issue #165). A stale CSRF token is refreshed and the change
+ * retried once, as sign-out does; a 401 signs the reviewer out like every expired-session response.
+ * Every refusal rejects, so the caller never reports a change that didn't happen.
+ */
+export async function changeReviewPassword(current: string, next: string): Promise<void> {
+  const started = session;
+  try {
+    try {
+      await apiChangePassword(current, next);
+    } catch (e) {
+      if (!isCsrfError(e)) throw e;
+      await fetchCsrf();
+      await apiChangePassword(current, next);
+    }
+  } catch (e) {
+    if (started === session) handleAuthError(e);
+    throw e;
+  }
 }
 
 // ---- pure state updaters ---------------------------------------------------------------------

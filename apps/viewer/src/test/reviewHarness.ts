@@ -92,8 +92,11 @@ export interface FakeReviewApi {
   drafts: Map<string, Draft>;
   /** The body of every draft PUT, in order. */
   puts: Array<{ sid: string; state: any; version: number }>;
-  /** Override a route: return a Response (or a promise of one) to answer it, or undefined to fall through. */
-  override: (fn: (path: string, method: string) => Reply | undefined) => void;
+  /**
+   * Override a route: return a Response (or a promise of one) to answer it, or undefined to fall through.
+   * `body` is the request body, when there is one.
+   */
+  override: (fn: (path: string, method: string, body?: string) => Reply | undefined) => void;
 }
 
 /**
@@ -106,13 +109,13 @@ export function installFakeReviewApi(
   const sample = opts.sample ?? multiScriptSample();
   const drafts = new Map(Object.entries(opts.drafts ?? {}));
   const puts: FakeReviewApi["puts"] = [];
-  let overrideFn: ((path: string, method: string) => Reply | undefined) | null = null;
+  let overrideFn: ((path: string, method: string, body?: string) => Reply | undefined) | null = null;
   let signedIn = opts.signedIn ?? true;
 
   const impl = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const path = new URL(String(input), "http://x").pathname;
     const method = init?.method ?? "GET";
-    const overridden = overrideFn?.(path, method);
+    const overridden = overrideFn?.(path, method, init?.body === undefined ? undefined : String(init.body));
     if (overridden) return overridden;
     if (path === "/api/auth/csrf") return json({ csrfToken: "t" });
     if (path === "/api/auth/me") return signedIn ? json({ reviewer: REVIEWER }) : json({ error: "unauthorized" }, 401);
@@ -126,6 +129,7 @@ export function installFakeReviewApi(
     }
     if (!signedIn) return json({ error: "unauthorized" }, 401);
     if (path === "/api/sample") return json(sample);
+    if (path === "/api/account/password" && method === "POST") return json({ ok: true });
     if (path === "/api/review") {
       return json({ drafts: [...drafts.entries()].map(([sampleId, d]) => ({ sampleId, ...d })) });
     }

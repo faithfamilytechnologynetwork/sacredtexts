@@ -12,6 +12,7 @@
     "dev": "tsx watch src/server.ts",
     "start": "tsx src/server.ts",
     "migrate": "tsx src/migrate.ts",
+    "reset-password": "tsx src/resetPassword.ts",
     "build": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",

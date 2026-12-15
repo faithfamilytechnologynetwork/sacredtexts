@@ -40,6 +40,7 @@ Run from `apps/api` (or `pnpm -C apps/api <script>` from the repo root). Install
 | `pnpm dev` | Run with reload (`tsx watch src/server.ts`). |
 | `pnpm start` | Run the server (`tsx src/server.ts`). |
 | `pnpm migrate` | Apply the committed migrations in `drizzle/` to `DATABASE_URL`. |
+| `pnpm reset-password <email>` | Set a reviewer's password in `DATABASE_URL`, the new password on stdin. See [Resetting a password](#resetting-a-password). |
 | `pnpm build` | Typecheck (`tsc --noEmit`). |
 | `pnpm test` | Run the vitest suite (PGlite-backed). |
 
@@ -141,6 +142,7 @@ All live under `/api`.
 | `POST /api/auth/logout` | CSRF | Deletes the session row and clears both cookies. |
 | `GET /api/auth/me` | session | The signed-in reviewer `{id, email, name, background}`. |
 | `DELETE /api/account` | session + CSRF | Deletes the reviewer; the database cascades to their sessions, drafts and submissions. |
+| `POST /api/account/password` | session + CSRF | `{current, next}`: changes the password. 403 `{error: "current password is incorrect"}` on a wrong `current`; 400 when `next` breaks signup's rules. Every session stays signed in. JSON only. |
 | `GET /api/sample` | session | The active sample, byte-for-byte as committed (`application/json`). |
 | `GET /api/review` | session | All of the reviewer's drafts: `{drafts: [{sampleId, state, version}]}`. |
 | `GET /api/review/:sampleId` | session | The reviewer's draft for a sample: `{state, version}`, or `{state: null, version: 0}`. |
@@ -233,6 +235,43 @@ constant time, and fail-closed when unset. A duplicate email gets 409 (race-safe
   "simple" request, so it is refused, and a JSON one needs a CORS preflight that an unlisted origin
   fails.
 - There is no rate limiting or email-enumeration hardening: reviewers are invited and trusted.
+- **Password change.** A signed-in reviewer changes their password from the badge at the top of every
+  review page (**Change password**): the current one, then the new one twice. The current one is
+  checked, so an open session alone can't take the account over. Two changes racing each other run
+  one after the other (the row is locked), so the second is checked against the first one's
+  password. There is no self-service reset for a forgotten password; see below.
+
+## Resetting a password
+
+A reviewer who has forgotten their password can't change it, and the service sends no email, so
+there is no reset link. An operator sets a temporary password, gives it to the reviewer out of band,
+and the reviewer changes it after signing in.
+
+`pnpm reset-password <email>` (`src/resetPassword.ts`) does this. It:
+
+- hashes with the service's own `hashPassword`, so the argon2id parameters match signup's;
+- applies signup's rules (8–1,024 characters) and matches the email as login does (case and
+  surrounding spaces ignored);
+- reads the password from stdin, so it is never on a command line or in shell history;
+- exits non-zero, changing nothing, if no reviewer has the email.
+
+The reviewer's sessions are left as they are. On the hosted service, Postgres has no public proxy,
+so open an SSH tunnel to it first. Run `railway link` to the `sacredtexts-review` project in some
+directory, then:
+
+```bash
+# Terminal 1, in the linked directory. It prints a postgresql://… URL on localhost:55432 and stays
+# open until Ctrl+C.
+railway connect Postgres --tunnel-only -P 55432
+
+# Terminal 2, from the repo root.
+read -rs DATABASE_URL && export DATABASE_URL   # paste the printed URL; nothing echoes
+read -rs NEWPASS                               # type the temporary password; nothing echoes
+printf '%s' "$NEWPASS" | pnpm -C apps/api reset-password reviewer@example.com
+unset NEWPASS DATABASE_URL
+```
+
+It prints `password reset for reviewer@example.com`. Close the tunnel when you are done.
 
 ## Migrations
 

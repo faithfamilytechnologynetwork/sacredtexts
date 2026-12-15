@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import type { Hono } from 'hono';
 import { eq } from 'drizzle-orm';
@@ -322,5 +323,119 @@ describe('account deletion (CSRF-protected)', () => {
       body: JSON.stringify({ email: 'reviewer@example.com', password: 'a-good-password' }),
     });
     expect(login.status).toBe(401);
+  });
+});
+
+describe('password change (POST /api/account/password, issue #165)', () => {
+  const login = (app: Hono, password: string) =>
+    app.request('/api/auth/login', {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify({ email: 'reviewer@example.com', password }),
+    });
+  const change = (app: Hono, jar: Record<string, string>, body: unknown, headers: Record<string, string> = {}) =>
+    app.request('/api/account/password', {
+      method: 'POST',
+      headers: { ...jsonHeaders, Cookie: cookieHeader(jar), [CSRF_HEADER]: jar[CSRF_COOKIE] ?? '', ...headers },
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+    });
+
+  it('changes the password: the new one logs in, the old one no longer does, and this session stays', async () => {
+    const app = await makeApp();
+    const jar = readCookies(await signup(app));
+    const res = await change(app, jar, { current: 'a-good-password', next: 'a-new-passphrase' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect((await login(app, 'a-good-password')).status).toBe(401);
+    expect((await login(app, 'a-new-passphrase')).status).toBe(200);
+    expect((await app.request('/api/auth/me', { headers: { Cookie: cookieHeader(jar) } })).status).toBe(200);
+  });
+
+  it('refuses a wrong current password with 403 and leaves the password as it was', async () => {
+    const app = await makeApp();
+    const jar = readCookies(await signup(app));
+    const res = await change(app, jar, { current: 'not-my-password', next: 'a-new-passphrase' });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'current password is incorrect' });
+    expect((await login(app, 'a-good-password')).status).toBe(200);
+    expect((await login(app, 'a-new-passphrase')).status).toBe(401);
+  });
+
+  it('refuses an over-long current password with 403 without hashing it', async () => {
+    const app = await makeApp();
+    const jar = readCookies(await signup(app));
+    const res = await change(app, jar, { current: 'x'.repeat(1025), next: 'a-new-passphrase' });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'current password is incorrect' });
+  });
+
+  it("applies signup's password rules to the new password, with signup's message", async () => {
+    const app = await makeApp();
+    const jar = readCookies(await signup(app));
+    const signupRefusal = await (await signup(app, { email: 'other@example.com', password: 'short' })).json();
+    for (const next of ['short', 'x'.repeat(1025)]) {
+      const res = await change(app, jar, { current: 'a-good-password', next });
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual(signupRefusal);
+    }
+    expect((await login(app, 'a-good-password')).status).toBe(200);
+  });
+
+  it('needs a session (401) and the CSRF header (403), and changes nothing without them', async () => {
+    const app = await makeApp();
+    const jar = readCookies(await signup(app));
+    const body = JSON.stringify({ current: 'a-good-password', next: 'a-new-passphrase' });
+    const noSession = await app.request('/api/account/password', {
+      method: 'POST',
+      headers: { ...jsonHeaders, [CSRF_HEADER]: jar[CSRF_COOKIE] ?? '' },
+      body,
+    });
+    expect(noSession.status).toBe(401);
+    const noCsrf = await app.request('/api/account/password', {
+      method: 'POST',
+      headers: { ...jsonHeaders, Cookie: cookieHeader(jar) },
+      body,
+    });
+    expect(noCsrf.status).toBe(403);
+    expect(await noCsrf.json()).toEqual({ error: 'csrf' });
+    expect((await login(app, 'a-good-password')).status).toBe(200);
+  });
+
+  it('refuses a malformed body (400), a non-JSON one (415) and one over the cap (413)', async () => {
+    const app = await makeApp();
+    const jar = readCookies(await signup(app));
+    for (const body of [{ next: 'a-new-passphrase' }, { current: 'a-good-password' }, { current: 1, next: 2 }, 'not json']) {
+      expect((await change(app, jar, body)).status).toBe(400);
+    }
+    const plain = await change(app, jar, { current: 'a-good-password', next: 'a-new-passphrase' }, { 'Content-Type': 'text/plain' });
+    expect(plain.status).toBe(415);
+    const big = await change(app, jar, { current: 'a-good-password', next: 'a-new-passphrase', pad: 'x'.repeat(AUTH_BODY_MAX_BYTES) });
+    expect(big.status).toBe(413);
+    expect((await login(app, 'a-good-password')).status).toBe(200);
+  });
+
+  // The contract for two racing changes. PGlite runs whole transactions one at a time, so this pins
+  // the outcome but cannot witness the row lock (`FOR UPDATE`) that gives it on real Postgres, where
+  // without the lock both would pass and the last write would win. That was checked by hand on a
+  // local Postgres 15 (#165): [200, 403] with the lock, [200, 200] without it.
+  it("lets one of two racing changes through and checks the other against the first one's password", async () => {
+    const app = await makeApp();
+    const jar = readCookies(await signup(app));
+    const [a, b] = await Promise.all([
+      change(app, jar, { current: 'a-good-password', next: 'first-new-pass' }),
+      change(app, jar, { current: 'a-good-password', next: 'second-new-pass' }),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([200, 403]);
+    const winner = a.status === 200 ? 'first-new-pass' : 'second-new-pass';
+    const loser = a.status === 200 ? 'second-new-pass' : 'first-new-pass';
+    expect((await login(app, winner)).status).toBe(200);
+    expect((await login(app, loser)).status).toBe(401);
+  });
+
+  // Since PGlite can't witness the lock (above), pin it in the source: removing it fails here rather
+  // than silently letting the last of two racing changes win on Postgres.
+  it('locks the reviewer row (SELECT … FOR UPDATE) before checking the current password', () => {
+    const source = readFileSync(new URL('./account.ts', import.meta.url), 'utf8');
+    expect(source).toMatch(/\.from\(reviewers\)\s*\.where\(eq\(reviewers\.id, reviewerId\)\)\s*\.for\('update'\)/);
   });
 });

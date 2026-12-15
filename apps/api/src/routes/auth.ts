@@ -6,6 +6,7 @@ import { setCookie, getCookie } from 'hono/cookie';
 import type { AppDb } from '../db';
 import { reviewers } from '../schema';
 import { hashPassword, verifyPassword } from '../auth/password';
+import { MAX_PASSWORD_LENGTH, normalizeEmail, passwordRuleError } from '../auth/credentials';
 import { checkInviteCode } from '../auth/inviteCode';
 import { generateCsrfToken } from '../auth/csrf';
 import { createSession, deleteSession, SESSION_TTL_MS } from '../auth/session';
@@ -26,10 +27,6 @@ export interface AuthConfig {
   secureCookies: boolean;
 }
 
-const MIN_PASSWORD_LENGTH = 8;
-// Cap password length: argon2 hashes the full input, so an unauthenticated caller submitting a
-// multi-MB password would make the service do unbounded work. 1024 is far above any real password.
-const MAX_PASSWORD_LENGTH = 1024;
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 /**
@@ -69,13 +66,12 @@ export function authRoutes(db: AppDb, config: AuthConfig): Hono<AppEnv> {
     if (!checkInviteCode(body.inviteCode, config.inviteCode)) {
       return c.json({ error: 'invalid invite code' }, 403);
     }
-    const email = body.email.trim().toLowerCase();
+    const email = normalizeEmail(body.email);
     if (!EMAIL_RE.test(email)) {
       return c.json({ error: 'a valid email is required' }, 400);
     }
-    if (body.password.length < MIN_PASSWORD_LENGTH || body.password.length > MAX_PASSWORD_LENGTH) {
-      return c.json({ error: 'password must be between 8 and 1024 characters' }, 400);
-    }
+    const passwordError = passwordRuleError(body.password);
+    if (passwordError) return c.json({ error: passwordError }, 400);
     const passwordHash = await hashPassword(body.password);
     // Insert with onConflictDoNothing on the unique email, then treat an empty result as "taken".
     // This is race-safe (no check-then-insert window) and returns 409 instead of a raw unique-violation
@@ -106,7 +102,7 @@ export function authRoutes(db: AppDb, config: AuthConfig): Hono<AppEnv> {
     if (body.password.length > MAX_PASSWORD_LENGTH) {
       return c.json({ error: 'invalid credentials' }, 401);
     }
-    const email = body.email.trim().toLowerCase();
+    const email = normalizeEmail(body.email);
     const rows = await db.select().from(reviewers).where(eq(reviewers.email, email)).limit(1);
     const reviewer = rows[0];
     if (!reviewer || !(await verifyPassword(reviewer.passwordHash, body.password))) {

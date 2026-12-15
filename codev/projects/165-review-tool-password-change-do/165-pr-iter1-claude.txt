@@ -1,0 +1,41 @@
+I'll start by reading the diff file.I read the diff and the surrounding code on disk (`account.ts`, `auth.ts`, `middleware/auth.ts`, `credentials.ts`, `adminReset.ts`, `resetPassword.ts`, `db.ts`, `password.ts`, the viewer client/store/gate, the harness, and the CI workflow).
+
+## Correctness
+
+**API change route** — solid. Middleware order matches signup/login exactly (`requireJsonRequest()` → `bodyLimit(AUTH_BODY_MAX_BYTES)`), with `requireAuth(db)` first, which also gets the CSRF check for free (`requireAuth` enforces double-submit on non-GET, so the `403 {error:"csrf"}` the test asserts is the shared path, not a new one). The over-long-`current` guard mirrors login's pre-hash bail. 403-not-401 is the right call and the reason is the right reason: `handleAuthError` in `review.ts:154` treats *any* 401 as "session expired" and wipes the store, so a 401 here would sign the reviewer out on a typo. Good that the one genuine 401 (`no-account`) is the deleted-row race, which *should* sign out.
+
+**Transaction** — `select … .for('update')` then verify then update inside one `db.transaction` is the correct shape, and `AppDb = PgDatabase<any, typeof schema>` makes `tx` work for both PGlite and node-postgres.
+
+**Shared `credentials.ts`** — the refactor is behaviour-preserving: `passwordRuleError` reproduces the old inline bounds and the identical message string, `normalizeEmail` reproduces `trim().toLowerCase()`. Nothing else in `auth.ts` moved. The test that compares the change route's 400 body against a *live signup refusal* is the right way to pin that against drift.
+
+**CLI** — top-level await + `process.exit` narrowing is the same idiom as `migrate.ts`, so no new build concern. Stdin-only + TTY refusal + `returning()` row-count check + `pool.end()` in `finally` with `process.exitCode` (not `process.exit`, so the pool drains) are all right. `pnpm run <script> <arg>` does forward the arg, and no lockfile change is needed for a script-only `package.json` edit, so `--frozen-lockfile` in CI stays happy.
+
+**Viewer** — `changeReviewPassword` matches `logoutReview`'s stale-CSRF retry and adds the session-generation guard so a stale 401 can't wipe a *different* reviewer's store. Hooks in `ReviewerBadge` are all above the `if (!status.reviewer) return null`, so no hook-order hazard. `text-success-700` exists in `styles.css`.
+
+## Things worth noting (none blocking)
+
+1. **`mergeStateStatus: UNSTABLE`.** The PR is `MERGEABLE` but a check is failing or still pending. I can't see check runs from this session. The three CI jobs (`pipelines`, `viewer`, `api`) must be green before the architect merges — the PR body's local 122/122 and 436/436 aren't a substitute.
+
+2. **`.for('update')` has no automated coverage, by the PR's own admission.** The comment is honest about it, but the consequence is that deleting `.for('update')` breaks no test — on PGlite the two transactions serialize anyway, so the second still reads the new hash and still 403s. Reading the race test, nothing in it fails without the lock. This repo already has an idiom for exactly this problem: `reviewApi.test.ts`'s "byte guard" reads `../api/src/routes/review.ts` as text and pins the constant. A two-line equivalent — read `routes/account.ts` and assert it contains `.for('update')` — would make a future removal fail loudly instead of silently reintroducing lost-update. Cheap, and it converts a hand-verified invariant into a maintained one.
+
+3. **Both argon2 operations run inside the locked transaction.** `verifyPassword` *must* be in there; `hashPassword(body.next)` need not be — hashing `next` before `db.transaction` would roughly halve the lock-and-connection hold (~30–60 ms each with `@node-rs/argon2` defaults). At this scale it's noise, and the current order has the virtue of doing no hashing work until `current` is verified, so I'd leave it unless you care. Worth knowing that a client looping concurrent changes holds a pool connection per request while serializing on the row.
+
+4. **No rate limit on the `current` check.** Consistent with the README's existing "no rate limiting: reviewers are invited and trusted", and the attacker needs a live session first. Fine as documented posture; just flagging that this endpoint is the one place where guessing `current` escalates session access to account takeover.
+
+5. **Cosmetic:** the new-password inputs have `minLength={8}` but no `maxLength={1024}`, so a >1024-char paste round-trips to the server's 400 (good message) and a >16 KiB one surfaces as "this change is too large to save" (odd but unreachable in practice).
+
+6. `resetPassword.ts` builds its own `Pool` rather than using `nodePgDatabase()` — correct, since the CLI needs the pool handle to `end()`; not worth changing.
+
+**Scope** is fine: of 701 additions, ~300 are tests and ~40 README; the `auth.ts` touch is the minimum needed to avoid rule drift, and the `input` → `inputClass` hoist in `ReviewAuthGate` is forced by the new form. The sessions-not-revoked decision is explicitly declared with a one-line follow-up, and the un-exercised hosted tunnel step is honestly left unchecked.
+
+---
+VERDICT: COMMENT
+SUMMARY: Correct, well-scoped and unusually well tested; confirm CI is green, and consider a source-text pin so the `FOR UPDATE` lock can't be silently removed.
+CONFIDENCE: HIGH
+---
+
+KEY_ISSUES:
+- `mergeStateStatus: UNSTABLE` — a GitHub check is failing or pending; verify the `pipelines`/`viewer`/`api` jobs pass before the architect merges (not inspectable from this session).
+- The `.for('update')` row lock is covered by no test: on PGlite the race test passes with or without it, so a future removal reintroduces the lost-update silently. Suggest a source-text pin in the style of `reviewApi.test.ts`'s existing "byte guard" test.
+- Minor: `hashPassword(next)` runs inside the locked transaction, doubling the lock/connection hold; optional to hoist it above `db.transaction`.
+- Minor: no rate limiting on the `current`-password check (consistent with the documented posture, session required) and no `maxLength` on the new-password inputs.
